@@ -13,6 +13,9 @@ const spamPatterns = new Map(); // channelId -> { messages: [], hashes: Set }
 const userSimilarity = new Map(); // userId -> { recentMessages: [], joinTime: number }
 const ipTracking = new Map(); // rough IP tracking via message timing patterns
 
+// Export for use in commands
+export { userSimilarity };
+
 function countLinks(text) {
   const urlRegex = /(https?:\/\/\S+)/g;
   return (text.match(urlRegex) || []).length;
@@ -205,23 +208,156 @@ function detectSuspiciousUser(message) {
     userSimilarity.set(userId, { 
       recentMessages: [],
       joinTime: message.member?.joinedTimestamp || now,
-      patterns: new Set()
+      patterns: new Set(),
+      messageTiming: [],
+      userAgent: null,
+      activityPatterns: []
     });
   }
   
   const userData = userSimilarity.get(userId);
   
-  // Clean old messages
+  // Clean old messages and timing data
   userData.recentMessages = userData.recentMessages.filter(msg => now - msg.timestamp < 60000);
+  userData.messageTiming = userData.messageTiming.filter(time => now - time < 300000); // 5 min window
   
   userData.recentMessages.push({
     content: message.content,
     timestamp: now,
-    channelId: message.channel.id
+    channelId: message.channel.id,
+    length: message.content.length
   });
+  userData.messageTiming.push(now);
   
   // Check for suspicious patterns
   const suspiciousFlags = [];
+  
+  // User Token/Selfbot Detection Patterns
+  
+  // 1. Perfect timing intervals (automated sending)
+  if (userData.messageTiming.length >= 4) {
+    const intervals = [];
+    for (let i = 1; i < userData.messageTiming.length; i++) {
+      intervals.push(userData.messageTiming[i] - userData.messageTiming[i-1]);
+    }
+    
+    // Check for suspiciously regular intervals (bots tend to have exact timing)
+    const avgInterval = intervals.reduce((a, b) => a + b, 0) / intervals.length;
+    const variance = intervals.reduce((acc, interval) => acc + Math.pow(interval - avgInterval, 2), 0) / intervals.length;
+    const stdDev = Math.sqrt(variance);
+    
+    // Very low variance = likely automated
+    if (stdDev < 100 && intervals.length >= 3 && avgInterval < 5000) {
+      suspiciousFlags.push('automated_timing');
+    }
+    
+    // Exact second intervals (common in user token spam)
+    const exactSecondIntervals = intervals.filter(interval => interval % 1000 < 50 || interval % 1000 > 950);
+    if (exactSecondIntervals.length >= 3) {
+      suspiciousFlags.push('exact_timing_intervals');
+    }
+  }
+  
+  // 2. Inhuman typing speed detection
+  if (userData.recentMessages.length >= 3) {
+    const recentMsgs = userData.recentMessages.slice(-3);
+    const totalChars = recentMsgs.reduce((sum, msg) => sum + msg.length, 0);
+    const timeSpan = recentMsgs[recentMsgs.length - 1].timestamp - recentMsgs[0].timestamp;
+    
+    if (timeSpan > 0) {
+      const charsPerSecond = (totalChars / timeSpan) * 1000;
+      // Average human typing: 3-5 chars/sec, fast typists: 6-8 chars/sec
+      if (charsPerSecond > 12) {
+        suspiciousFlags.push('inhuman_typing_speed');
+      }
+    }
+  }
+  
+  // 3. Identical message structure patterns
+  if (userData.recentMessages.length >= 5) {
+    const structures = userData.recentMessages.map(msg => {
+      return {
+        wordCount: msg.content.split(' ').length,
+        hasLinks: /https?:\/\//.test(msg.content),
+        hasMentions: /@/.test(msg.content),
+        hasEmojis: /[\u{1F600}-\u{1F64F}]|[\u{1F300}-\u{1F5FF}]|[\u{1F680}-\u{1F6FF}]|[\u{1F1E0}-\u{1F1FF}]/u.test(msg.content),
+        capsRatio: (msg.content.match(/[A-Z]/g) || []).length / msg.content.length
+      };
+    });
+    
+    const identicalStructures = structures.filter((struct, i) => 
+      structures.slice(i + 1).some(other => 
+        struct.wordCount === other.wordCount &&
+        struct.hasLinks === other.hasLinks &&
+        struct.hasMentions === other.hasMentions &&
+        Math.abs(struct.capsRatio - other.capsRatio) < 0.1
+      )
+    );
+    
+    if (identicalStructures.length >= 3) {
+      suspiciousFlags.push('identical_message_structure');
+    }
+  }
+  
+  // 4. User token specific patterns
+  const content = message.content.toLowerCase();
+  
+  // Common selfbot/user token spam indicators
+  const userTokenIndicators = [
+    /discord\.gg\/[a-z0-9]+/i,      // Discord invite patterns
+    /nitro/i,                        // Nitro scams
+    /free.*discord/i,                // Free Discord content
+    /@everyone.*http/i,              // @everyone with links
+    /\.tk|\.ml|\.ga|\.cf/i,         // Suspicious TLDs
+    /bit\.ly|tinyurl|shorturl/i,    // URL shorteners
+    /\b(dm me|pm me)\b.*http/i,     // DM with links
+    /\b(click here|visit)\b.*http/i, // Click bait
+    /\b(earn|make).*\$\d+/i,        // Money scams
+    /\b(hack|generator|cheat)/i,     // Hack tools
+    /\b(token|account).*sell/i       // Account selling
+  ];
+  
+  if (userTokenIndicators.some(pattern => pattern.test(content))) {
+    suspiciousFlags.push('user_token_spam_pattern');
+  }
+  
+  // 6. Message sequence analysis (common in user token raids)
+  if (userData.recentMessages.length >= 3) {
+    const msgContents = userData.recentMessages.map(m => m.content);
+    
+    // Check for incremental messages (test1, test2, test3...)
+    const incrementalPattern = msgContents.some(msg => /\w+\d+$/.test(msg));
+    if (incrementalPattern) {
+      suspiciousFlags.push('incremental_spam_pattern');
+    }
+    
+    // Check for template-based messages (same structure, different words)
+    const templates = msgContents.map(msg => 
+      msg.replace(/\b\w+\b/g, 'WORD').replace(/\d+/g, 'NUM')
+    );
+    const uniqueTemplates = new Set(templates);
+    if (templates.length >= 3 && uniqueTemplates.size <= 1) {
+      suspiciousFlags.push('template_spam_pattern');
+    }
+  }
+  
+  // 7. Unicode and encoding tricks detection (used to bypass filters)
+  const hasUnicodeAbuse = /[\u200B-\u200F\u2060\uFEFF]/g.test(message.content); // Invisible chars
+  const hasLookalikeChars = /[а-я]/i.test(message.content) && /[a-z]/i.test(message.content); // Cyrillic mixed with Latin
+  
+  if (hasUnicodeAbuse || hasLookalikeChars) {
+    suspiciousFlags.push('unicode_evasion');
+  }
+  
+  // 5. Activity outside normal human hours (if enabled)
+  const hour = new Date(now).getHours();
+  if (hour >= 2 && hour <= 6) { // 2 AM - 6 AM (adjust for timezone)
+    if (userData.recentMessages.length >= 5) {
+      suspiciousFlags.push('unusual_activity_hours');
+    }
+  }
+  
+  // Original detection patterns
   
   // New user (joined less than 10 minutes ago)
   if (now - userData.joinTime < 600000) {
@@ -280,11 +416,43 @@ export function setupAntiRaidHandlers(client) {
     const cfg = await getConfig(message.guild.id);
     const t = cfg.thresholds;
 
-    // Advanced spam pattern detection (only for severe cases)
+    // Advanced spam pattern detection and user token detection
     const spamType = detectSpamPattern(message);
     const userFlags = detectSuspiciousUser(message);
     
-    // Only act on severe spam or multiple suspicious flags
+    // Detect user token spam with high severity
+    const userTokenFlags = userFlags.filter(flag => 
+      ['automated_timing', 'exact_timing_intervals', 'inhuman_typing_speed', 
+       'user_token_spam_pattern', 'identical_message_structure', 'template_spam_pattern',
+       'incremental_spam_pattern', 'unicode_evasion'].includes(flag)
+    );
+    
+    // Immediate ban for clear user token usage
+    if (userTokenFlags.length >= 2 || 
+        userFlags.includes('user_token_spam_pattern') || 
+        userFlags.includes('unicode_evasion')) {
+      try {
+        await message.delete();
+        await message.guild.members.ban(message.author.id, { 
+          reason: `User token/selfbot detected: ${userTokenFlags.join(', ')}`,
+          deleteMessageDays: 1
+        });
+        await logToModlog(message.guild, `🔨 **USER TOKEN DETECTED** - Banned ${message.author.tag} (${userTokenFlags.join(', ')})`);
+      } catch {}
+      return;
+    }
+    
+    // Severe timeout for suspicious automation patterns
+    if (userTokenFlags.length >= 1 || userFlags.includes('automated_timing') || userFlags.includes('exact_timing_intervals')) {
+      try {
+        await message.delete();
+        await member.timeout(1800000, `Suspected automation: ${userTokenFlags.join(', ')}`); // 30 min timeout
+        await logToModlog(message.guild, `⚠️ **AUTOMATION DETECTED** - Timed out ${message.author.tag} for 30m (${userTokenFlags.join(', ')})`);
+      } catch {}
+      return;
+    }
+    
+    // Handle coordinated spam or multiple flags
     if (spamType === 'coordinated_spam' || (spamType && userFlags.length >= 1) || userFlags.length >= 3) {
       try { 
         await message.delete(); 

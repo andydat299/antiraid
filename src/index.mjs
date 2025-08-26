@@ -98,12 +98,14 @@ import settings from './commands/settings.mjs';
 import setupVerify from './commands/setup-verify.mjs';
 import backup from './commands/backup.mjs';
 import restore from './commands/restore.mjs';
+import tokenCheck from './commands/token-check.mjs';
 
 client.commands.set(raidmode.data.name, raidmode);
 client.commands.set(settings.data.name, settings);
 client.commands.set(setupVerify.data.name, setupVerify);
 client.commands.set(backup.data.name, backup);
 client.commands.set(restore.data.name, restore);
+client.commands.set(tokenCheck.data.name, tokenCheck);
 
 client.on('interactionCreate', async (interaction) => {
   if (!interaction.isChatInputCommand() && !interaction.isButton()) return;

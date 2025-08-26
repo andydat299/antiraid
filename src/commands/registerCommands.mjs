@@ -6,8 +6,16 @@ import settings from './settings.mjs';
 import setupVerify from './setup-verify.mjs';
 import backup from './backup.mjs';
 import restore from './restore.mjs';
+import tokenCheck from './token-check.mjs';
 
-const commands = [raidmode.data.toJSON(), settings.data.toJSON(), setupVerify.data.toJSON(), backup.data.toJSON(), restore.data.toJSON()];
+const commands = [
+  raidmode.data.toJSON(), 
+  settings.data.toJSON(), 
+  setupVerify.data.toJSON(), 
+  backup.data.toJSON(), 
+  restore.data.toJSON(),
+  tokenCheck.data.toJSON()
+];
 
 const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
 
