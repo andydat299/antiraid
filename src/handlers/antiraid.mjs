@@ -165,16 +165,16 @@ function detectSpamPattern(message) {
   
   // Clean old messages (older than 30 seconds)
   pattern.messages = pattern.messages.filter(msg => now - msg.timestamp < 30000);
+  pattern.hashes.clear(); // Clear hashes when cleaning old messages
+  pattern.messages.forEach(msg => pattern.hashes.add(msg.hash));
   
-  // Check for identical content spam
-  if (pattern.hashes.has(hash)) {
-    const sameContent = pattern.messages.filter(msg => msg.hash === hash);
-    if (sameContent.length >= 3) { // 3+ identical messages in 30s
-      return 'identical_content_spam';
-    }
+  // Check for identical content spam (stricter threshold)
+  const sameContent = pattern.messages.filter(msg => msg.hash === hash);
+  if (sameContent.length >= 4) { // Increased from 3 to 4
+    return 'identical_content_spam';
   }
   
-  // Check for rapid fire from multiple accounts
+  // Add current message
   pattern.messages.push({
     userId: message.author.id,
     timestamp: now,
@@ -184,12 +184,12 @@ function detectSpamPattern(message) {
   
   pattern.hashes.add(hash);
   
-  // Check for coordinated spam (multiple users, similar timing)
-  if (pattern.messages.length >= 5) {
-    const recentMessages = pattern.messages.filter(msg => now - msg.timestamp < 10000);
+  // Check for coordinated spam (stricter threshold)
+  if (pattern.messages.length >= 8) { // Increased from 5 to 8
+    const recentMessages = pattern.messages.filter(msg => now - msg.timestamp < 15000); // Increased from 10s to 15s
     const uniqueUsers = new Set(recentMessages.map(msg => msg.userId));
     
-    if (uniqueUsers.size >= 3 && recentMessages.length >= 6) {
+    if (uniqueUsers.size >= 4 && recentMessages.length >= 10) { // Increased thresholds
       return 'coordinated_spam';
     }
   }
@@ -228,21 +228,21 @@ function detectSuspiciousUser(message) {
     suspiciousFlags.push('new_user');
   }
   
-  // Rapid messaging
-  if (userData.recentMessages.length >= 10) {
+  // Rapid messaging (adjusted threshold)
+  if (userData.recentMessages.length >= 15) { // Increased from 10 to 15
     suspiciousFlags.push('rapid_messaging');
   }
   
-  // Cross-channel spam
+  // Cross-channel spam (adjusted threshold)
   const channels = new Set(userData.recentMessages.map(msg => msg.channelId));
-  if (channels.size >= 3) {
+  if (channels.size >= 4) { // Increased from 3 to 4
     suspiciousFlags.push('cross_channel_spam');
   }
   
-  // Similar content pattern
+  // Similar content pattern (adjusted threshold)
   const contents = userData.recentMessages.map(msg => msg.content.toLowerCase());
   const uniqueContents = new Set(contents);
-  if (contents.length >= 5 && uniqueContents.size <= 2) {
+  if (contents.length >= 8 && uniqueContents.size <= 2) { // Increased from 5 to 8
     suspiciousFlags.push('repetitive_content');
   }
   
@@ -265,19 +265,31 @@ export function setupAntiRaidHandlers(client) {
 
   client.on('messageCreate', async (message) => {
     if (!message.inGuild() || message.author.bot) return;
+    
+    // Skip all checks for whitelisted users
+    const devIds = getDevIds();
+    if (devIds.has(message.author.id)) return;
+    
+    // Skip checks for users with admin permissions
+    const member = await message.guild.members.fetch(message.author.id).catch(() => null);
+    if (member && (member.permissions.has(PermissionFlagsBits.Administrator) || 
+                  member.permissions.has(PermissionFlagsBits.ManageMessages))) {
+      return;
+    }
+    
     const cfg = await getConfig(message.guild.id);
     const t = cfg.thresholds;
 
-    // Advanced spam pattern detection
+    // Advanced spam pattern detection (only for severe cases)
     const spamType = detectSpamPattern(message);
     const userFlags = detectSuspiciousUser(message);
     
-    if (spamType || userFlags.length >= 2) {
+    // Only act on severe spam or multiple suspicious flags
+    if (spamType === 'coordinated_spam' || (spamType && userFlags.length >= 1) || userFlags.length >= 3) {
       try { 
         await message.delete(); 
         
         // Escalate punishment for coordinated attacks
-        const member = await message.guild.members.fetch(message.author.id);
         if (spamType === 'coordinated_spam' || userFlags.includes('cross_channel_spam')) {
           await member.timeout(300000, `Auto-moderation: ${spamType || 'suspicious activity'}`); // 5 min timeout
           await logToModlog(message.guild, `🚨 **COORDINATED SPAM DETECTED** - Timed out ${message.author.tag} for 5m (${spamType || userFlags.join(', ')})`);
@@ -328,25 +340,6 @@ export function setupAntiRaidHandlers(client) {
         const member = await message.guild.members.fetch(message.author.id);
         await member.timeout(60_000, 'Auto-moderation: message rate limit exceeded');
         await logToModlog(message.guild, `⏳ Timed out ${message.author.tag} for 1m (rate limit)`);
-      } catch {}
-    }
-
-    // Advanced spam detection
-    const spamFlag = detectSpamPattern(message);
-    if (spamFlag) {
-      try { await message.delete(); } catch {}
-      await logToModlog(message.guild, `🚫 ${spamFlag.replace('_', ' ')} by ${message.author.tag} in #${message.channel.name}`);
-      return;
-    }
-
-    // Suspicious user behavior detection
-    const suspiciousFlags = detectSuspiciousUser(message);
-    if (suspiciousFlags.length > 0) {
-      const reason = `Suspicious behavior detected: ${suspiciousFlags.join(', ')}`;
-      try {
-        const member = await message.guild.members.fetch(message.author.id);
-        await member.timeout(60_000, reason);
-        await logToModlog(message.guild, `⏳ Timed out ${message.author.tag} for 1m (suspicious behavior: ${suspiciousFlags.join(', ')})`);
       } catch {}
     }
   });
