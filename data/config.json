@@ -1,0 +1,15 @@
+{
+  "raidmode": false,
+  "verify": {
+    "enabled": false
+  },
+  "thresholds": {
+    "joinSurgeWindowSec": 60,
+    "joinSurgeThreshold": 10,
+    "userRateWindowMs": 10000,
+    "userRateMaxMsg": 8,
+    "maxLinksPerMsg": 4,
+    "maxMentionsPerMsg": 5,
+    "blockEveryoneMention": true
+  }
+}

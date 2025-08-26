@@ -1,0 +1,10 @@
+# Railway deployment configuration
+[build]
+  builder = "nixpacks"
+
+[deploy]
+  startCommand = "node src/index.mjs"
+  restartPolicyType = "always"
+
+[variables]
+  NODE_ENV = "production"
